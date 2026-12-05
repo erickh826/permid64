@@ -17,8 +17,9 @@ permid64 generates unique 64-bit integer IDs without relying on wall-clock time.
 1001, 1002, 1003 ...
 
 # permid64 (shuffled surface, recoverable structure)
-12609531668580943872, 7349201938475629, 3847291038012847 ...
-# decode(12609531668580943872)  →  instance_id=42, sequence=0
+11830928080270838025, 4784898791635981200, 16185613576710675991 ...
+# decode(11830928080270838025)  →  instance_id=42, sequence=0
+# (default multiplicative a/b; see Quick start)
 ```
 
 ---
@@ -62,7 +63,7 @@ permid64 generates unique 64-bit integer IDs without relying on wall-clock time.
 - **Not a timestamp-based scheme** — there is no time component in the ID
 - **Not a UUID replacement for every scenario** — if you need a globally unique random token with no infrastructure at all, UUID v4 is simpler
 - **Not cryptographic encryption** — the permutation is an obfuscation layer, not authenticated encryption; do not use IDs as secrets or security tokens
-- **`PersistentCounterSource` is single-process only** — for Gunicorn prefork, uWSGI, or `multiprocessing`, use `ProcessSafeCounterSource` (see [Multi-process deployment](#multi-process-deployment))
+- **`PersistentCounterSource` is single-process only** — factories and `build_id64` use `ProcessSafeCounterSource` by default (`process_safe=True`). Pass `process_safe=False` only for one process. See [Multi-process deployment](#multi-process-deployment) and [Migration](#migration)
 
 ---
 
@@ -92,9 +93,9 @@ gen = Id64.multiplicative(
     block_size=4096,
 )
 
-uid = gen.next_u64()          # e.g. 12609531668580943872
+uid = gen.next_u64()          # e.g. 11830928080270838025
 meta = gen.decode(uid)
-# DecodedId(raw=2748779069440, instance_id=42, sequence=0)
+# DecodedId(raw=11821949021847552, instance_id=42, sequence=0)
 print(meta.instance_id, meta.sequence)
 
 # Feistel (better statistical mixing)
@@ -106,6 +107,8 @@ gen2 = Id64.feistel(
     rounds=6,
 )
 ```
+
+Factories default to `process_safe=True` (since 0.3.1). That creates the state file's sidecar `permid64.state.lock` and uses `ProcessSafeCounterSource`. `block_size` stays 4096 unless you override it — it is not switched to `ProcessSafeCounterSource`'s own default of 256. Pass `process_safe=False` only when a single process owns the file; that selects `PersistentCounterSource` and emits a `UserWarning`. See [Migration](#migration).
 
 ### String tokens (Base62 and Crockford Base32)
 
@@ -137,7 +140,8 @@ Strings are **not** secrets: anyone who knows the alphabet and (for `decode`) th
 In production, when an anomalous ID appears in a log or alert, you can decode it instantly — no DB lookup needed:
 
 ```python
-meta = gen.decode(12609531668580943872)
+# Default multiplicative permutation of instance_id=42, sequence=0.
+meta = gen.decode(11830928080270838025)
 print(f"Issued by instance {meta.instance_id}, sequence #{meta.sequence}")
 # Issued by instance 42, sequence #0
 ```
@@ -198,19 +202,30 @@ id64 = permutation.forward(raw)         # obfuscate with invertible bijection
 
 ## Multi-process deployment
 
-For any deployment where more than one OS process shares the same state file, use `ProcessSafeCounterSource`:
+For any deployment where more than one OS process shares the same state file, use `ProcessSafeCounterSource`. `Id64.multiplicative`, `Id64.feistel`, `Id64.identity`, and `build_id64` do this by default (`process_safe=True`) and still honor the `block_size` you pass (factory default 4096).
 
 ```python
 from permid64 import Id64, ProcessSafeCounterSource
 from permid64.permutation import MultiplyOddPermutation
 
-src = ProcessSafeCounterSource("/var/lib/myapp/counter.state", block_size=256)
+# Direct construction. MultiplyOddPermutation requires a and b;
+# these match the Id64.multiplicative defaults.
+src = ProcessSafeCounterSource("counter.state", block_size=256)
 gen = Id64(
     instance_id=1,
     source=src,
-    permutation=MultiplyOddPermutation(),
+    permutation=MultiplyOddPermutation(
+        a=0x9E3779B185EBCA87,
+        b=0x6A09E667F3BCC909,
+    ),
 )
+
+# Factory equivalent. Creates counter.state.lock. block_size stays 4096
+# unless you pass another value (not silently changed to 256).
+gen = Id64.multiplicative(instance_id=1, state_file="counter.state")
 ```
+
+In production, put the state file on durable local storage, for example `/var/lib/myapp/counter.state`.
 
 - POSIX: `fcntl.lockf` (OFD semantics) — survives `fork()` without deadlock
 - Fork-safe: child processes automatically discard the inherited in-memory block and reserve a fresh one
@@ -270,7 +285,7 @@ Sample output (Apple M2):
 
 ### Multi-process deployments
 
-`PersistentCounterSource` is **not safe for concurrent use across multiple processes** sharing the same state file. Use `ProcessSafeCounterSource` instead — it provides hard multi-process guarantees on POSIX via `fcntl.lockf` (OFD semantics) and is fork-safe.
+`PersistentCounterSource` is **not safe for concurrent use across multiple processes** sharing the same state file. Factories and `build_id64` use `ProcessSafeCounterSource` by default (`process_safe=True`, sidecar `<state_file>.lock`). It provides hard multi-process guarantees on POSIX via `fcntl.lockf` (OFD semantics) and is fork-safe. Pass `process_safe=False` to keep the single-process counter.
 
 On Windows, `ProcessSafeCounterSource` falls back to best-effort `msvcrt.locking`. Use distinct state files per process until v0.5.
 
@@ -330,6 +345,40 @@ benchmarks/
 
 ---
 
+## Migration
+
+`PersistentCounterSource` is unsafe when more than one process shares a state file (Gunicorn prefork, uWSGI, `multiprocessing`). Use `ProcessSafeCounterSource`, or the factories / `build_id64`, which select it when `process_safe=True` (the default since 0.3.1). Operational details are in [Multi-process deployment](#multi-process-deployment) and [MULTI_PROCESS.md](MULTI_PROCESS.md).
+
+### Factories are process-safe by default (0.3.1)
+
+`Id64.multiplicative`, `Id64.feistel`, `Id64.identity`, and `build_id64` now build a `ProcessSafeCounterSource` unless you pass `process_safe=False`.
+
+What changes for existing callers:
+
+- A sidecar file named `<state_file>.lock` is created next to the state file (for example `permid64.state.lock`).
+- On POSIX, block reservations are serialized across processes. The reserved block is still sized by the `block_size` you pass. The factory default remains **4096**. It is not replaced by `ProcessSafeCounterSource`'s own default of 256.
+- The state-file format is unchanged, so IDs already issued are not reused after an upgrade.
+
+To keep the previous single-process counter explicitly:
+
+```python
+from permid64 import Id64
+
+gen = Id64.multiplicative(
+    instance_id=42,
+    state_file="permid64.state",
+    process_safe=False,
+)
+```
+
+`process_safe=False` uses `PersistentCounterSource` and emits a `UserWarning`. Do not use it when several processes share one state file.
+
+`build_id64(cfg)` follows the same default. `process_safe` is an argument of `build_id64`, not a field of `Id64Config`, so existing config dicts stay valid and become process-safe when built. Opt out with `build_id64(cfg, process_safe=False)`.
+
+### instance_id is no longer masked (0.3.1)
+
+`Layout64.compose`, `Id64(...)`, and the factories raise `ValueError` when `instance_id` is outside `[0, 2**instance_bits - 1]` (default `[0, 65535]`). Previously `compose` kept only the low bits, so `65536` became `0` and could collide with another shard. `Id64Config.from_dict` already rejected that range. Sequence values past the sequence field still raise `OverflowError`.
+
 ## Contributing
 
 Contributions are welcome! Please open an issue first to discuss what you'd like to change.
@@ -350,4 +399,4 @@ mypy permid64/ --ignore-missing-imports
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).

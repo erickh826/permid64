@@ -11,6 +11,7 @@ Covers the five MVP acceptance criteria:
 import threading
 
 import pytest
+
 from permid64 import Id64
 from permid64.codec import base62_to_u64, crockford32_to_u64
 

@@ -10,7 +10,7 @@ Run:
     pytest tests/test_properties.py -v --hypothesis-seed=0   # deterministic
 """
 import pytest
-from hypothesis import given, settings, assume
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from permid64.layout import Layout64
@@ -183,3 +183,15 @@ class TestLayout64Properties:
         layout = Layout64()
         with pytest.raises(OverflowError):
             layout.compose(0, sequence)
+
+    @given(instance_id=st.integers(min_value=0x10000, max_value=0x10000 + 100_000))
+    @settings(max_examples=40)
+    def test_instance_id_above_16_bits_raises(self, instance_id):
+        with pytest.raises(ValueError, match="out of range"):
+            Layout64().compose(instance_id, 0)
+
+    @given(instance_id=st.integers(min_value=-100_000, max_value=-1))
+    @settings(max_examples=20)
+    def test_negative_instance_id_raises(self, instance_id):
+        with pytest.raises(ValueError, match="out of range"):
+            Layout64().compose(instance_id, 0)

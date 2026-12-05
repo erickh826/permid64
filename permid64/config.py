@@ -16,12 +16,17 @@ management in production.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, Literal, Optional, cast
+from typing import Any, Literal, cast
 
 from .generator import Id64
-from .layout import Layout64
-from .permutation import Feistel64Permutation, IdentityPermutation, MultiplyOddPermutation
-from .source import PersistentCounterSource
+from .layout import Layout64, _check_instance_id
+from .permutation import (
+    Feistel64Permutation,
+    IdentityPermutation,
+    MultiplyOddPermutation,
+    Permutation64Protocol,
+)
+from .source import _make_counter_source
 
 Kind = Literal["multiplicative", "feistel", "identity"]
 
@@ -49,9 +54,9 @@ class Id64Config:
     block_size: int = 4096
     instance_bits: int = 16
     sequence_bits: int = 48
-    a: Optional[int] = None
-    b: Optional[int] = None
-    key: Optional[int] = None
+    a: int | None = None
+    b: int | None = None
+    key: int | None = None
     rounds: int = 6
 
     def __repr__(self) -> str:
@@ -66,12 +71,14 @@ class Id64Config:
             f"rounds={self.rounds})"
         )
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-friendly dict (``None`` values included)."""
-        return cast(Dict[str, Any], asdict(self))
+        # String form: cast() evaluates its type argument, and dict[...] is
+        # a TypeError on Python 3.8. The annotation above is postponed.
+        return cast("dict[str, Any]", asdict(self))
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "Id64Config":
+    def from_dict(cls, data: dict[str, Any]) -> Id64Config:
         """
         Deserialize from :meth:`to_dict` output.
 
@@ -84,12 +91,8 @@ class Id64Config:
             raise ValueError(f"unsupported kind: {kind!r}")
         instance_id = int(data["instance_id"])
         instance_bits = int(data.get("instance_bits", 16))
-        max_instance_id = (1 << instance_bits) - 1
-        if not (0 <= instance_id <= max_instance_id):
-            raise ValueError(
-                f"instance_id {instance_id} is out of range for "
-                f"{instance_bits}-bit layout [0, {max_instance_id}]."
-            )
+        # Same range check as Layout64.compose / Id64 (no silent masking).
+        _check_instance_id(instance_id, instance_bits)
         return cls(
             kind=cast(Kind, kind),
             instance_id=instance_id,
@@ -104,20 +107,32 @@ class Id64Config:
         )
 
 
-def build_id64(cfg: Id64Config) -> Id64:
-    """Construct :class:`Id64` from a configuration object."""
+def build_id64(cfg: Id64Config, process_safe: bool = True) -> Id64:
+    """
+    Construct :class:`Id64` from a configuration object.
+
+    ``process_safe`` defaults to True (``ProcessSafeCounterSource``, sidecar
+    ``<state_file>.lock``).  ``process_safe=False`` uses
+    ``PersistentCounterSource``.  ``cfg.block_size`` is forwarded unchanged
+    (default 4096, not ``ProcessSafeCounterSource``'s own default of 256).
+
+    ``process_safe`` is a call argument, not a field of :class:`Id64Config`,
+    so existing serialized configs stay valid.  Building them now selects
+    the process-safe counter unless ``process_safe=False`` is passed.
+
+    Out-of-range ``instance_id`` values raise ``ValueError`` (same rule as
+    :meth:`Layout64.compose` and :meth:`Id64Config.from_dict`).
+    """
     if cfg.instance_bits + cfg.sequence_bits != 64:
         raise ValueError("instance_bits + sequence_bits must equal 64")
-    layout: Optional[Layout64] = None
-    if cfg.instance_bits != 16 or cfg.sequence_bits != 48:
-        layout = Layout64(cfg.instance_bits, cfg.sequence_bits)
+    # Reject before opening the state file, including for Id64Config objects
+    # built directly rather than via from_dict.
+    _check_instance_id(cfg.instance_id, cfg.instance_bits)
 
-    source = PersistentCounterSource(cfg.state_file, cfg.block_size)
-
+    permutation: Permutation64Protocol
     if cfg.kind == "identity":
-        return Id64(cfg.instance_id, source, IdentityPermutation(), layout)
-
-    if cfg.kind == "multiplicative":
+        permutation = IdentityPermutation()
+    elif cfg.kind == "multiplicative":
         a = _DEFAULT_A if cfg.a is None else cfg.a
         b = _DEFAULT_B if cfg.b is None else cfg.b
         if a % 2 == 0:
@@ -129,20 +144,16 @@ def build_id64(cfg: Id64Config) -> Id64:
                 f"Id64Config.a must be odd for multiplicative permutation, got {a:#x}. "
                 "Choose an odd constant (e.g. the default 0x9E3779B185EBCA87)."
             )
-        return Id64(
-            cfg.instance_id,
-            source,
-            MultiplyOddPermutation(a=a, b=b),
-            layout,
-        )
-
-    if cfg.kind == "feistel":
+        permutation = MultiplyOddPermutation(a=a, b=b)
+    elif cfg.kind == "feistel":
         key = _DEFAULT_KEY if cfg.key is None else cfg.key
-        return Id64(
-            cfg.instance_id,
-            source,
-            Feistel64Permutation(key=key, rounds=cfg.rounds),
-            layout,
-        )
+        permutation = Feistel64Permutation(key=key, rounds=cfg.rounds)
+    else:
+        raise ValueError(f"unknown kind: {cfg.kind!r}")
 
-    raise ValueError(f"unknown kind: {cfg.kind!r}")
+    layout: Layout64 | None = None
+    if cfg.instance_bits != 16 or cfg.sequence_bits != 48:
+        layout = Layout64(cfg.instance_bits, cfg.sequence_bits)
+
+    source = _make_counter_source(cfg.state_file, cfg.block_size, process_safe)
+    return Id64(cfg.instance_id, source, permutation, layout)

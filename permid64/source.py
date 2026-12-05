@@ -77,7 +77,7 @@ if sys.platform != "win32":
             return buf.f_type & 0xFFFFFFFF
 
         _HAS_STATFS = True
-    except Exception:
+    except Exception:  # noqa: BLE001  # probe failure means "not detected", not a startup error
         _HAS_STATFS = False
 else:
     _HAS_STATFS = False
@@ -92,7 +92,7 @@ def _is_network_fs(path: str) -> bool:
         if ftype is None:
             return False
         return ftype in (_NFS_SUPER_MAGIC, _CIFS_SUPER_MAGIC)
-    except Exception:
+    except Exception:  # noqa: BLE001  # statfs failures are treated as "not a network fs"
         return False
 
 
@@ -104,7 +104,7 @@ def _warn_network_fs(path: str) -> None:
     server configurations.  This warning is emitted once per process (module-
     level flag) so it does not spam logs.
     """
-    global _nfs_warned  # noqa: PLW0603
+    global _nfs_warned
     if _nfs_warned:
         return
     if _is_network_fs(path):
@@ -155,7 +155,7 @@ class PersistentCounterSource:
     """
 
     def __init__(self, state_file: str, block_size: int = 4096) -> None:
-        global _persistent_warned  # noqa: PLW0603
+        global _persistent_warned
         if not _persistent_warned:
             warnings.warn(
                 "PersistentCounterSource is unsafe for multi-process "
@@ -195,7 +195,7 @@ class PersistentCounterSource:
         lock_fd = None
         try:
             if _HAS_LOCKF:
-                lock_fd = open(self.path, "a")  # noqa: WPS515
+                lock_fd = open(self.path, "a")  # noqa: SIM115, WPS515
                 _fcntl.flock(lock_fd, _fcntl.LOCK_EX)
             highwater = self._read_highwater()
             new_highwater = highwater + self.block_size
@@ -279,7 +279,7 @@ class ProcessSafeCounterSource:
 
         # PID tracking for fork safety
         self._pid: int = os.getpid()
-        self._lock_fd: "int | None" = None  # raw file descriptor
+        self._lock_fd: int | None = None  # raw file descriptor
 
         # Ensure directories exist
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -412,7 +412,7 @@ class ProcessSafeCounterSource:
                 pass
             self._lock_fd = None
 
-    def __enter__(self) -> "ProcessSafeCounterSource":
+    def __enter__(self) -> ProcessSafeCounterSource:  # noqa: PYI034
         return self
 
     def __exit__(self, *_: object) -> None:
@@ -420,3 +420,21 @@ class ProcessSafeCounterSource:
 
     def __del__(self) -> None:
         self.close()
+
+
+def _make_counter_source(
+    state_file: str,
+    block_size: int,
+    process_safe: bool = True,
+) -> PersistentCounterSource | ProcessSafeCounterSource:
+    """
+    Return the counter source selected by ``process_safe``.
+
+    ``block_size`` is always forwarded. Callers that want a size other than
+    :class:`ProcessSafeCounterSource`'s own default of 256 — including the
+    ``Id64`` factories, whose default is 4096 — must pass that size here.
+    This function does not substitute 256.
+    """
+    if process_safe:
+        return ProcessSafeCounterSource(state_file, block_size)
+    return PersistentCounterSource(state_file, block_size)

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.1
+
+### Changed: factories default to `ProcessSafeCounterSource`
+
+`Id64.multiplicative`, `Id64.feistel`, `Id64.identity`, and `build_id64` take `process_safe=True` by default and construct `ProcessSafeCounterSource`. Pass `process_safe=False` to keep `PersistentCounterSource`.
+
+This is a behavior change for existing factory callers:
+
+- A sidecar `<state_file>.lock` file is created next to the state file.
+- The factory `block_size` default remains **4096**. It is not replaced by `ProcessSafeCounterSource`'s own default of 256.
+- `process_safe` is an argument of `build_id64`, not a field on `Id64Config`. Existing serialized configs stay valid and become process-safe when built.
+
+### Fixed: out-of-range `instance_id` raises
+
+`Layout64.compose`, `Id64(...)`, and the factories raise `ValueError` when `instance_id` is outside `[0, 2**instance_bits - 1]`. Previously `compose` masked the value to the field width, so an id such as `65536` on the default 16-bit layout became `0` and could collide with another shard. Sequence overflow still raises `OverflowError`. `Id64Config.from_dict` already applied this range check and now shares it with `compose`.
+
+### Fixed: docs
+
+- The multi-process README example passes `a` and `b` to `MultiplyOddPermutation` (the constructor requires both). README and `MULTI_PROCESS.md` snippets use runnable constructor arguments.
+- `PersistentCounterSource`'s warning points at [Migration](https://github.com/erickh826/permid64#migration), and that README section now exists.
+
+### Added
+
+- `LICENSE` (MIT, copyright 2026 erickh826).
+
 ## 0.3.0
 
 ### New: ProcessSafeCounterSource

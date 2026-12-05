@@ -1,9 +1,9 @@
 """
 test_codec.py — Base62 and Crockford Base32 codecs.
 """
+import hypothesis.strategies as st
 import pytest
 from hypothesis import given
-import hypothesis.strategies as st
 
 from permid64.codec import (
     base62_to_u64,

@@ -2,6 +2,7 @@
 test_layout.py — Unit tests for Layout64.
 """
 import pytest
+
 from permid64.layout import Layout64
 
 
@@ -21,11 +22,35 @@ class TestLayout64:
         raw = self.layout.compose(0xFFFF, 0xFFFFFFFFFFFF)
         assert 0 <= raw <= 0xFFFFFFFFFFFFFFFF
 
-    def test_instance_id_overflow_is_masked(self):
-        # Values above 16-bit range should be masked, not raise
-        raw = self.layout.compose(0x10001, 0)  # extra bit stripped
-        decoded = self.layout.decompose(raw)
-        assert decoded.instance_id == 1  # top bit masked off
+    def test_instance_id_overflow_raises(self):
+        """Out-of-range instance_id must raise, not be masked into another shard.
+
+        0x10001 (65537) used to become 1. 65536 (for example Kubernetes
+        worker-65536) used to become 0 and collide with shard 0.
+        """
+        with pytest.raises(ValueError, match=r"instance_id 65537 is out of range"):
+            self.layout.compose(0x10001, 0)
+        with pytest.raises(ValueError, match=r"instance_id 65536 is out of range"):
+            self.layout.compose(65536, 0)
+        # The in-range ids those values used to alias still pack as themselves.
+        assert self.layout.decompose(self.layout.compose(1, 0)).instance_id == 1
+        assert self.layout.decompose(self.layout.compose(0, 0)).instance_id == 0
+
+    def test_instance_id_negative_raises(self):
+        with pytest.raises(ValueError, match="out of range"):
+            self.layout.compose(-1, 0)
+
+    def test_instance_id_must_be_int(self):
+        with pytest.raises(TypeError, match="instance_id must be an int"):
+            self.layout.compose(1.5, 0)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="instance_id must be an int"):
+            self.layout.compose(True, 0)  # type: ignore[arg-type]
+
+    def test_custom_layout_rejects_wide_instance_id(self):
+        layout = Layout64(instance_bits=8, sequence_bits=56)
+        layout.compose(255, 0)
+        with pytest.raises(ValueError, match=r"8-bit layout \[0, 255\]"):
+            layout.compose(256, 0)
 
     def test_sequence_overflow_raises(self):
         """Passing a sequence value beyond the bit width must now raise."""
