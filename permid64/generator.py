@@ -30,6 +30,11 @@ Usage
 
     # No permutation — layout + counter only (see IdentityPermutation)
     gen_plain = Id64.identity(instance_id=42, state_file="plain.state")
+
+    # process_safe=True (default since 0.3.1) uses ProcessSafeCounterSource
+    # and creates a sidecar "<state_file>.lock". block_size stays 4096
+    # (it is not replaced by ProcessSafeCounterSource's default of 256).
+    # process_safe=False keeps PersistentCounterSource (single-process only).
 """
 from __future__ import annotations
 
@@ -41,7 +46,11 @@ from .permutation import (
     MultiplyOddPermutation,
     Permutation64Protocol,
 )
-from .source import PersistentCounterSource, ProcessSafeCounterSource
+from .source import (
+    PersistentCounterSource,
+    ProcessSafeCounterSource,
+    _make_counter_source,
+)
 from .types import DecodedId
 
 
@@ -59,19 +68,54 @@ class Id64:
     ------
     raw  = permutation.inverse(id64)
     meta = layout.decompose(raw)
+
+    ``instance_id`` must fit the layout (default ``[0, 65535]``). The
+    constructor raises ``ValueError`` when it does not; the value is not
+    masked. Factories take ``process_safe=True`` by default and build a
+    :class:`ProcessSafeCounterSource` (sidecar ``<state_file>.lock``).
+    ``process_safe=False`` keeps :class:`PersistentCounterSource`.
+    Factory ``block_size`` still defaults to 4096.
     """
 
     def __init__(
         self,
         instance_id: int,
-        source: "PersistentCounterSource | ProcessSafeCounterSource",
+        source: PersistentCounterSource | ProcessSafeCounterSource,
         permutation: Permutation64Protocol,
         layout: Layout64 | None = None,
     ) -> None:
-        self.instance_id = instance_id
         self.source = source
         self.permutation = permutation
         self.layout = layout or Layout64()
+        # Reject before the value can be masked into another shard.
+        self.layout.check_instance_id(instance_id)
+        self.instance_id = instance_id
+
+    @classmethod
+    def _from_counter(
+        cls,
+        *,
+        instance_id: int,
+        state_file: str,
+        block_size: int,
+        process_safe: bool,
+        permutation: Permutation64Protocol,
+    ) -> Id64:
+        """
+        Validate ``instance_id``, then build a generator.
+
+        The range check runs before the counter source is constructed, so a
+        bad ``instance_id`` does not create a state file or ``.lock`` sidecar.
+        ``block_size`` is passed through unchanged.
+        """
+        layout = Layout64()
+        layout.check_instance_id(instance_id)
+        return cls(
+            instance_id=instance_id,
+            source=_make_counter_source(state_file, block_size, process_safe),
+            permutation=permutation,
+            layout=layout,
+        )
 
     # ------------------------------------------------------------------
     # Factory constructors
@@ -85,16 +129,28 @@ class Id64:
         block_size: int = 4096,
         a: int = 0x9E3779B185EBCA87,
         b: int = 0x6A09E667F3BCC909,
-    ) -> "Id64":
+        process_safe: bool = True,
+    ) -> Id64:
         """
         Create a generator backed by a multiply-odd (affine) permutation.
 
         ``a`` defaults to the 64-bit golden-ratio constant; ``b`` adds a
         second independent mixing constant.  Both can be overridden.
+
+        ``process_safe`` defaults to True and selects
+        :class:`ProcessSafeCounterSource`, which creates a sidecar
+        ``<state_file>.lock`` file and is safe for multi-process use on
+        POSIX.  ``process_safe=False`` keeps :class:`PersistentCounterSource`
+        (single-process only; emits ``UserWarning``).
+
+        ``block_size`` is forwarded as given (default 4096).  It is not
+        replaced by ``ProcessSafeCounterSource``'s own default of 256.
         """
-        return cls(
+        return cls._from_counter(
             instance_id=instance_id,
-            source=PersistentCounterSource(state_file, block_size),
+            state_file=state_file,
+            block_size=block_size,
+            process_safe=process_safe,
             permutation=MultiplyOddPermutation(a=a, b=b),
         )
 
@@ -106,16 +162,28 @@ class Id64:
         block_size: int = 4096,
         key: int = 0xDEADBEEFCAFEBABE,
         rounds: int = 6,
-    ) -> "Id64":
+        process_safe: bool = True,
+    ) -> Id64:
         """
         Create a generator backed by a 64-bit Feistel-network permutation.
 
         ``key`` is a 64-bit seed from which round keys are derived.
         ``rounds`` defaults to 6 (good mixing / speed balance).
+
+        ``process_safe`` defaults to True and selects
+        :class:`ProcessSafeCounterSource`, which creates a sidecar
+        ``<state_file>.lock`` file and is safe for multi-process use on
+        POSIX.  ``process_safe=False`` keeps :class:`PersistentCounterSource`
+        (single-process only; emits ``UserWarning``).
+
+        ``block_size`` is forwarded as given (default 4096).  It is not
+        replaced by ``ProcessSafeCounterSource``'s own default of 256.
         """
-        return cls(
+        return cls._from_counter(
             instance_id=instance_id,
-            source=PersistentCounterSource(state_file, block_size),
+            state_file=state_file,
+            block_size=block_size,
+            process_safe=process_safe,
             permutation=Feistel64Permutation(key=key, rounds=rounds),
         )
 
@@ -125,15 +193,27 @@ class Id64:
         instance_id: int,
         state_file: str,
         block_size: int = 4096,
-    ) -> "Id64":
+        process_safe: bool = True,
+    ) -> Id64:
         """
         Create a generator with no bit mixing — ``forward`` / ``inverse`` are
         identity maps on 64 bits.  Counter + :class:`Layout64` only; useful
         for tests or when obfuscation is not required.
+
+        ``process_safe`` defaults to True and selects
+        :class:`ProcessSafeCounterSource`, which creates a sidecar
+        ``<state_file>.lock`` file and is safe for multi-process use on
+        POSIX.  ``process_safe=False`` keeps :class:`PersistentCounterSource`
+        (single-process only; emits ``UserWarning``).
+
+        ``block_size`` is forwarded as given (default 4096).  It is not
+        replaced by ``ProcessSafeCounterSource``'s own default of 256.
         """
-        return cls(
+        return cls._from_counter(
             instance_id=instance_id,
-            source=PersistentCounterSource(state_file, block_size),
+            state_file=state_file,
+            block_size=block_size,
+            process_safe=process_safe,
             permutation=IdentityPermutation(),
         )
 

@@ -9,7 +9,28 @@ prefork, uWSGI, `multiprocessing`, or any other fork-based model.
 ```python
 from permid64.source import ProcessSafeCounterSource
 
-src = ProcessSafeCounterSource("/var/lib/myapp/counter.state", block_size=256)
+src = ProcessSafeCounterSource("counter.state", block_size=256)
+```
+
+Use a durable local path in production (for example `/var/lib/myapp/counter.state`).
+
+As of 0.3.1, `Id64.multiplicative`, `Id64.feistel`, `Id64.identity`, and `build_id64` construct `ProcessSafeCounterSource` unless you pass `process_safe=False`. The `block_size` you pass is kept: the factory default is 4096, not this class's own default of 256. A sidecar `<state_file>.lock` file is created. See the README [Migration](README.md#migration) section.
+
+```python
+from permid64 import Id64, Id64Config, build_id64
+
+gen = Id64.multiplicative(
+    instance_id=1,
+    state_file="counter.state",
+    block_size=4096,
+)
+
+cfg = Id64Config(
+    kind="multiplicative",
+    instance_id=1,
+    state_file="counter-cfg.state",
+)
+gen_from_cfg = build_id64(cfg)  # process_safe=True by default
 ```
 
 ---

@@ -2,6 +2,7 @@
 test_permutation.py — Unit tests for MultiplyOddPermutation and Feistel64Permutation.
 """
 import pytest
+
 from permid64.permutation import (
     Feistel64Permutation,
     IdentityPermutation,

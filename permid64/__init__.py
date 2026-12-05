@@ -21,18 +21,18 @@ from .source import PersistentCounterSource, ProcessSafeCounterSource
 from .types import DecodedId
 
 __all__ = [
+    "DecodedId",
     "Id64",
     "Id64Config",
-    "build_id64",
-    "DecodedId",
-    "Permutation64Protocol",
     "IdentityPermutation",
-    "u64_to_base62",
-    "base62_to_u64",
-    "u64_to_crockford32",
-    "crockford32_to_u64",
-    "ProcessSafeCounterSource",
-    "PersistentCounterSource",
     "PermId64ConfigError",
+    "Permutation64Protocol",
+    "PersistentCounterSource",
+    "ProcessSafeCounterSource",
+    "base62_to_u64",
+    "build_id64",
+    "crockford32_to_u64",
+    "u64_to_base62",
+    "u64_to_crockford32",
 ]
-__version__ = "0.3.0"
+__version__ = "0.3.1"

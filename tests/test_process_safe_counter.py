@@ -13,16 +13,17 @@ Test plan (7 cases):
 from __future__ import annotations
 
 import os
+import re
 import sys
 import warnings
+from pathlib import Path
 
 import pytest
 
 from permid64.source import (
-    ProcessSafeCounterSource,
     PersistentCounterSource,
+    ProcessSafeCounterSource,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -120,9 +121,7 @@ def test_t3_fork_safety_no_duplicates(tmp_path):
     src.close()
 
     all_ids = parent_pre + parent_post + child_ids
-    assert len(all_ids) == len(set(all_ids)), (
-        f"Fork produced duplicates: {sorted(set(all_ids) - set(set(all_ids)))}"
-    )
+    assert len(all_ids) == len(set(all_ids)), f"Fork produced duplicates: {all_ids}"
 
 
 # ---------------------------------------------------------------------------
@@ -279,6 +278,27 @@ def test_t7_persistent_counter_warning_emit_once(tmp_path, monkeypatch):
     assert "unsafe" in msg.lower(), (
         "Warning should say PersistentCounterSource is 'unsafe'"
     )
+
+
+def test_persistent_warning_links_to_readme_migration(tmp_path, monkeypatch):
+    """The warning URL must be a real README heading, not a dead #migration anchor."""
+    import permid64.source as src_mod
+
+    monkeypatch.setattr(src_mod, "_persistent_warned", False)
+    state = str(tmp_path / "migration-link.state")
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        PersistentCounterSource(state, block_size=8)
+
+    messages = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
+    assert any(
+        "https://github.com/erickh826/permid64#migration" in msg for msg in messages
+    )
+    readme = Path(__file__).resolve().parents[1].joinpath("README.md").read_text(
+        encoding="utf-8"
+    )
+    assert re.search(r"^## Migration\s*$", readme, re.MULTILINE)
 
 
 def test_t7b_persistent_warning_is_user_warning_not_deprecation(tmp_path, monkeypatch):
