@@ -73,7 +73,9 @@ class Id64Config:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-friendly dict (``None`` values included)."""
-        return cast(dict[str, Any], asdict(self))
+        # String form: cast() evaluates its type argument, and dict[...] is
+        # a TypeError on Python 3.8. The annotation above is postponed.
+        return cast("dict[str, Any]", asdict(self))
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Id64Config:
